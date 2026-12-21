@@ -1,0 +1,28 @@
+name: CPU regression
+"on":
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  fake-engine:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Exercise CPU geometry and concurrent shutdown 20 times
+        run: ctest --test-dir build --no-tests=error --output-on-failure --repeat until-fail:20
