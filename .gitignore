@@ -1,0 +1,6 @@
+build*/
+srdeploy_lab
+models/
+*.engine
+*.onnx
+*.pth
