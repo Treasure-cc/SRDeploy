@@ -12,6 +12,10 @@ jobs:
   restorer-mock:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [restorer, tiled_restorer]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,14 +35,24 @@ jobs:
           037a6c792615e80d688ddedb331c6e48afb870bebf34bb9bc3b2d675abbf82fa  mmdeploy/model.h
           42a8bedf5cc0bed5d1bb1d2e3e7b6a15121297a184fa2a6c0bfe624e24cdce0b  mmdeploy/restorer.h
           SUMS
-      - name: Test ownership and error handling with assertions disabled
+      - name: Compile tiled inference with the Restorer adapter (no SDK linking)
+        if: matrix.suite == 'tiled_restorer'
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I"$RUNNER_TEMP" \
-            -O2 -DNDEBUG restorer_test.cpp -o "$RUNNER_TEMP/restorer-release"
+            -x c++ -c -o "$RUNNER_TEMP/tiled_adapter.o" - <<'CPP'
+          #include "tiled_restorer.hpp"
+          namespace srdeploy {
+          template BgrImage restore_tiled<Restorer>(Restorer&, const BgrImage&, int, int);
+          }
+          CPP
+      - name: Run optimized CPU tests with assertions disabled
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I"$RUNNER_TEMP" \
+            -O2 -DNDEBUG "${{ matrix.suite }}_test.cpp" -o "$RUNNER_TEMP/restorer-release"
           "$RUNNER_TEMP/restorer-release"
-      - name: Check memory safety and undefined behavior with mock SDK calls
+      - name: Run CPU tests with ASan and UBSan
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I"$RUNNER_TEMP" \
             -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
-            -fno-sanitize-recover=all -no-pie restorer_test.cpp -o "$RUNNER_TEMP/restorer-san"
+            -fno-sanitize-recover=all -no-pie "${{ matrix.suite }}_test.cpp" -o "$RUNNER_TEMP/restorer-san"
           "$RUNNER_TEMP/restorer-san"
