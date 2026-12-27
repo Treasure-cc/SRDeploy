@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [restorer, tiled_restorer]
+        suite: [restorer, tiled_restorer, batch_restorer]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,14 +45,33 @@ jobs:
           template BgrImage restore_tiled<Restorer>(Restorer&, const BgrImage&, int, int);
           }
           CPP
+      - name: Compile the batch factory with the Restorer adapter (no SDK linking)
+        if: matrix.suite == 'batch_restorer'
+        run: |
+          g++ -std=c++17 -pthread -Wall -Wextra -Werror -pedantic -I"$RUNNER_TEMP" \
+            -x c++ -c -o "$RUNNER_TEMP/batch_adapter.o" - <<'CPP'
+          #include "batch_restorer.hpp"
+          namespace srdeploy {
+          auto compile_batch(const std::vector<BgrImage>& inputs, const std::string& path) {
+              return restore_batch(inputs, 2, 128, 16, [&] { return Restorer(path); });
+          }
+          }
+          CPP
       - name: Run optimized CPU tests with assertions disabled
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I"$RUNNER_TEMP" \
-            -O2 -DNDEBUG "${{ matrix.suite }}_test.cpp" -o "$RUNNER_TEMP/restorer-release"
-          "$RUNNER_TEMP/restorer-release"
+            -pthread -O2 -DNDEBUG "${{ matrix.suite }}_test.cpp" -o "$RUNNER_TEMP/restorer-release"
+          runs=1
+          if [[ "${{ matrix.suite }}" == batch_restorer ]]; then
+            runs=20
+          fi
+          for ((i=1; i<=runs; ++i)); do
+            echo "Run $i/$runs"
+            timeout -k 5s 20s "$RUNNER_TEMP/restorer-release"
+          done
       - name: Run CPU tests with ASan and UBSan
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I"$RUNNER_TEMP" \
-            -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
+            -pthread -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
             -fno-sanitize-recover=all -no-pie "${{ matrix.suite }}_test.cpp" -o "$RUNNER_TEMP/restorer-san"
-          "$RUNNER_TEMP/restorer-san"
+          timeout -k 5s 60s "$RUNNER_TEMP/restorer-san"
