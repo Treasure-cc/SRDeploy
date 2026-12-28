@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [restorer, tiled_restorer, batch_restorer]
+        suite: [restorer, tiled_restorer, batch_restorer, stream_restorer]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,12 +57,25 @@ jobs:
           }
           }
           CPP
+      - name: Compile streaming with the Restorer adapter (no SDK linking)
+        if: matrix.suite == 'stream_restorer'
+        run: |
+          g++ -std=c++17 -pthread -Wall -Wextra -Werror -pedantic -I"$RUNNER_TEMP" \
+            -x c++ -c -o "$RUNNER_TEMP/stream_adapter.o" - <<'CPP'
+          #include "stream_restorer.hpp"
+          namespace srdeploy {
+          void compile_stream(const std::string& path, BgrImage (*load)(std::size_t),
+                              void (*emit)(std::size_t, BgrImage)) {
+              restore_stream(10, 2, 4, 128, 16, [&] { return Restorer(path); }, load, emit);
+          }
+          }
+          CPP
       - name: Run optimized CPU tests with assertions disabled
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I"$RUNNER_TEMP" \
             -pthread -O2 -DNDEBUG "${{ matrix.suite }}_test.cpp" -o "$RUNNER_TEMP/restorer-release"
           runs=1
-          if [[ "${{ matrix.suite }}" == batch_restorer ]]; then
+          if [[ "${{ matrix.suite }}" == batch_restorer || "${{ matrix.suite }}" == stream_restorer ]]; then
             runs=20
           fi
           for ((i=1; i<=runs; ++i)); do
@@ -75,3 +88,52 @@ jobs:
             -pthread -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
             -fno-sanitize-recover=all -no-pie "${{ matrix.suite }}_test.cpp" -o "$RUNNER_TEMP/restorer-san"
           timeout -k 5s 60s "$RUNNER_TEMP/restorer-san"
+      - name: Report CPU mock peak RSS in separate Linux processes (informational)
+        if: matrix.suite == 'stream_restorer'
+        run: |
+          g++ -std=c++17 -pthread -O2 -Wall -Wextra -Werror -pedantic -I"$RUNNER_TEMP" \
+            -x c++ -o "$RUNNER_TEMP/rss" - <<'CPP'
+          #include "batch_restorer.hpp"
+          #include "stream_restorer.hpp"
+          #include <sys/resource.h>
+          #include <algorithm>
+          #include <iostream>
+          using namespace srdeploy;
+          struct Fake {
+              BgrImage apply(const BgrImage& im) {
+                  return {4*im.width, 4*im.height,
+                          std::vector<std::uint8_t>(16*im.pixels.size(), im.pixels.front())};
+              }
+          };
+          int main(int argc, char** argv) {
+              if (argc != 2) return 2;
+              const std::string mode(argv[1]);
+              constexpr std::size_t n = 32;
+              auto make = [] { return Fake{}; };
+              auto load = [](std::size_t i) {
+                  return BgrImage{192, 192, std::vector<std::uint8_t>(192*192*3, i+1)};
+              };
+              std::size_t seen = 0;
+              auto emit = [&](std::size_t i, const BgrImage& out) {
+                  if (i != seen || out.width != 768 || out.height != 768 ||
+                      out.pixels.size() != 768*768*3 ||
+                      !std::all_of(out.pixels.begin(), out.pixels.end(),
+                                   [i](auto v) { return v == i+1; }))
+                      throw std::logic_error("wrong order or pixels");
+                  ++seen;
+              };
+              if (mode == "batch") {
+                  std::vector<BgrImage> inputs;
+                  for (std::size_t i=0; i<n; ++i) inputs.push_back(load(i));
+                  auto results = restore_batch(inputs, 2, 64, 4, make);
+                  for (std::size_t i=0; i<results.size(); ++i) emit(i, results[i]);
+              } else if (mode == "stream") {
+                  restore_stream(n, 2, 4, 64, 4, make, load, emit);
+              } else return 2;
+              rusage usage{};
+              if (seen != n || getrusage(RUSAGE_SELF, &usage)) return 1;
+              std::cout << mode << " peak RSS (KiB): " << usage.ru_maxrss << '\n';
+          }
+          CPP
+          timeout 20s "$RUNNER_TEMP/rss" batch
+          timeout 20s "$RUNNER_TEMP/rss" stream
