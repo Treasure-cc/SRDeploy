@@ -1,12 +1,38 @@
 // CPU smoke test for a dynamic-shape x4 MMDeploy Restorer package.
-// Checks the BGR8 contract and response to input changes, not numerical parity.
+// verify_sdk_ort.py optionally pipes two reference frames in packed BGR8 order.
+#include <cstdlib>
+#include <string_view>
 #include "restorer.hpp"
 #include <exception>
 #include <iostream>
 
+static bool compare_frame(const srdeploy::BgrImage& frame, int index) {
+    std::vector<std::uint8_t> ref(frame.pixels.size());
+    if (!std::cin.read(reinterpret_cast<char*>(ref.data()), ref.size()))
+        throw std::runtime_error("short reference frame");
+    int peak = 0;
+    std::size_t worst = 0, failed = 0;
+    for (std::size_t i = 0; i < ref.size(); ++i) {
+        const int delta = std::abs(int(frame.pixels[i]) - int(ref[i]));
+        if (delta > peak) {
+            peak = delta;
+            worst = i;
+        }
+        // Allow one code value for differences in rounding to uint8.
+        if (delta > 1) ++failed;
+    }
+    std::cout << "frame=" << index << " max_abs=" << peak << " over_1=" << failed;
+    if (failed)
+        std::cout << " x=" << worst / 3 % frame.width << " y=" << worst / 3 / frame.width
+                  << " channel=" << "BGR"[worst % 3];
+    std::cout << '\n';
+    return failed == 0;
+}
+
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::cerr << "usage: sdk_smoke MODEL_DIR\n";
+    const bool compare = argc == 3 && std::string_view(argv[2]) == "--reference-stdin";
+    if (argc != 2 && !compare) {
+        std::cerr << "usage: sdk_smoke MODEL_DIR [--reference-stdin]\n";
         return 2;
     }
     try {
@@ -27,6 +53,13 @@ int main(int argc, char** argv) {
         // apply already enforces x4 dimensions, channel count and pixel type.
         if (first.pixels == second.pixels)
             throw std::runtime_error("identical outputs for complementary inputs");
+        if (compare) {
+            const bool a = compare_frame(first, 0);
+            const bool b = compare_frame(second, 1);
+            if (std::cin.peek() != std::char_traits<char>::eof() || std::cin.bad())
+                throw std::runtime_error("invalid trailing reference data");
+            if (!a || !b) return 1;
+        }
         std::cout << "PASS: " << w << 'x' << h << " -> " << first.width << 'x'
                   << first.height << " BGR8, distinct outputs\n";
     } catch (const std::exception& e) {
