@@ -1,0 +1,75 @@
+name: ESRGAN-PSNR x4 CPU export
+"on":
+  push:
+    branches: [develop, main]
+    paths:
+      - .github/workflows/esrgan-fp32.yml
+      - export_esrgan.py
+      - verify_ort.py
+      - verify_sdk_ort.py
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - .github/workflows/esrgan-fp32.yml
+      - export_esrgan.py
+      - verify_ort.py
+      - verify_sdk_ort.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  esrgan-fp32:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU export dependencies
+        run: |
+          python -m pip install torch==2.6.0+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1
+      - name: Fetch official checkpoint into runner temporary storage
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            https://download.openmmlab.com/mmediting/restorers/esrgan/esrgan_psnr_x4c64b23g32_1x16_1000k_div2k_20200420-bf5c993c.pth \
+            -o "$RUNNER_TEMP/esrgan.pth"
+      - name: Check SHA-256 in exporter, export and compare raw FP32 tensors
+        run: |
+          set -euo pipefail
+          python export_esrgan.py "$RUNNER_TEMP/esrgan.pth" "$RUNNER_TEMP/esrgan.onnx" \
+            | tee "$RUNNER_TEMP/metrics.jsonl"
+      - name: Check reference frames and summarize errors
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from verify_sdk_ort import references
+
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          rows = [json.loads(line) for line in (tmp / "metrics.jsonl").read_text().splitlines()]
+          if [row["input_hw"] for row in rows] != [[8, 13], [17, 11], [32, 32]]:
+              raise RuntimeError("incomplete dynamic shape coverage")
+          report = ["## ESRGAN-PSNR x4 on CPU (PyTorch vs ONNX Runtime)",
+                    "|Input HxW|Output HxW|MAE|Max absolute error|RMSE|Mismatches|",
+                    "|---|---|---:|---:|---:|---:|"]
+          for row in rows:
+              h, w = row["input_hw"]
+              if not row["passed"] or row["mismatches"] or row["shape"] != [1, 3, 4*h, 4*w]:
+                  raise RuntimeError(f"invalid result: {row}")
+              report.append(f"|{h}x{w}|{4*h}x{4*w}|{row['mae']:.6g}|{row['max_abs']:.6g}|"
+                            f"{row['rmse']:.6g}|{row['mismatches']}|")
+
+          raw = references(tmp / "esrgan.onnx")
+          size = 128 * 96 * 3
+          if len(raw) != 2 * size or raw[:size] == raw[size:]:
+              raise RuntimeError("expected two distinct 128x96 BGR8 reference frames")
+          report.extend(["", "Two ORT reference frames generated. No MMDeploy or GPU run."])
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text("\n".join(report) + "\n")
+          PY
