@@ -8,6 +8,7 @@
 #include <string>
 #include <type_traits>
 #include <vector>
+#include <utility>
 #include <mmdeploy/restorer.h>
 
 namespace srdeploy {
@@ -65,11 +66,18 @@ public:
         if (rc) throw std::runtime_error("restorer apply failed: " + std::to_string(rc));
         std::unique_ptr<mmdeploy_mat_t, Release> image(raw);
         if (!image || !image->data || image->width != w || image->height != h ||
-            image->channel != 3 || image->format != MMDEPLOY_PIXEL_FORMAT_BGR ||
+            image->channel != 3 || (image->format != MMDEPLOY_PIXEL_FORMAT_BGR &&
+                                    image->format != MMDEPLOY_PIXEL_FORMAT_RGB) ||
             image->type != MMDEPLOY_DATA_TYPE_UINT8)
-            throw std::runtime_error("expected packed x4 BGR8 output");
+            throw std::runtime_error("expected packed x4 RGB8 or BGR8 output");
         // The SDK owns the pixels until release_result. Return independent storage.
-        return {w, h, std::vector<std::uint8_t>(image->data, image->data + count)};
+        BgrImage result{w, h, std::vector<std::uint8_t>(image->data, image->data + count)};
+        // MMDeploy 1.3.1 TensorToImg returns RGB for three-channel output.
+        if (image->format == MMDEPLOY_PIXEL_FORMAT_RGB) {
+            for (std::size_t i = 0; i < count; i += 3)
+                std::swap(result.pixels[i], result.pixels[i + 2]);
+        }
+        return result;
     }
 };
 

@@ -11,7 +11,7 @@ static_assert(std::is_nothrow_move_constructible_v<Restorer>);
 
 struct mmdeploy_restorer {};
 static int destroyed, released, calls;
-enum class Mode { ok, bad_shape, error, null_result };
+enum class Mode { ok, rgb, gray, bad_shape, error, null_result };
 static Mode mode = Mode::ok;
 
 static void require(bool valid) {
@@ -38,6 +38,11 @@ extern "C" int mmdeploy_restorer_apply(mmdeploy_restorer_t, const mmdeploy_mat_t
     *out = new mmdeploy_mat_t{new std::uint8_t[96]{x->data[0]}, 4,
                               mode == Mode::bad_shape ? 7 : 8, 3,
                               MMDEPLOY_PIXEL_FORMAT_BGR, MMDEPLOY_DATA_TYPE_UINT8, nullptr};
+    if (mode == Mode::gray) (*out)->format = MMDEPLOY_PIXEL_FORMAT_GRAYSCALE;
+    if (mode == Mode::rgb) {
+        (*out)->format = MMDEPLOY_PIXEL_FORMAT_RGB;
+        for (int i = 0; i < 96; ++i) (*out)->data[i] = static_cast<std::uint8_t>(i);
+    }
     return 0;
 }
 
@@ -69,12 +74,19 @@ int main() {
         require(calls == 0);
         output = engine.apply(input);
         require(released == 1);
-        for (auto failure : {Mode::bad_shape, Mode::error, Mode::null_result}) {
+        mode = Mode::rgb;
+        const auto converted = engine.apply(input);
+        require(released == 2);
+        for (int i = 0; i < 96; i += 3) {
+            require(converted.pixels[i] == i + 2 && converted.pixels[i + 1] == i + 1 &&
+                    converted.pixels[i + 2] == i);
+        }
+        for (auto failure : {Mode::gray, Mode::bad_shape, Mode::error, Mode::null_result}) {
             mode = failure;
             expect<std::runtime_error>([&] { engine.apply(input); });
         }
     }
-    require(destroyed == 1 && released == 2 && calls == 4);
+    require(destroyed == 1 && released == 4 && calls == 6);
     require(output.width == 8 && output.height == 4 && output.pixels.size() == 96);
     require(output.pixels.front() == 42);
     std::cout << "PASS: mock Restorer ownership, validation and error cleanup\n";
