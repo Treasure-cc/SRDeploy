@@ -26,3 +26,17 @@ python verify_sdk_ort.py ./build-cpu/sdk_smoke models/sdk models/esrgan.onnx
 - Transform 把 BGR8 转成归一化的 RGB 张量。Net 将 img 映射到 lr，将 sr 暴露为 output。TensorToImg 把三通道结果转成 RGB8。C++ 适配器复制 SDK 的缓冲区，在副本中交换红蓝通道，保持对外 BGR8 接口。已标记为 BGR 的结果直接复制。
 - CTest 的 sdk_x4_cpu 检查输出尺寸及两次推理的差异。最后一条命令另用 Python ORT 生成参考帧，逐通道检查 32×24 到 128×96 的两组输入。两帧 over_1 均应为 0，允许取整相差一级。该过程只比较量化后输出，不能据此推断自然图像 PSNR 或 GPU 性能。
 - 找不到后端时，检查 LD_LIBRARY_PATH 是否包含发行包的 lib 和 thirdparty/onnxruntime/lib。SDK 插件使用包内的 ORT 1.15.1，Python 参考进程使用 ORT 1.20.1。
+
+## 2027-01-02 分块接缝回归
+
+完成上面的 CPU 配置后，在相同终端执行。此项仅适用于本项目动态尺寸的 ESRGAN-PSNR ×4，默认关闭，避免影响其他模型。
+
+```bash
+cmake -S . -B build-cpu -DSR_ESRGAN_TILE_TEST=ON
+cmake --build build-cpu -j4
+ctest --test-dir build-cpu -R '^sdk_tile_cpu$' -V
+```
+
+固定 35×29 合成 BGR8 输入，整图推理得到 140×116 参考图。以 20×20 低分辨率像素为核心切四块，右下角核心只有 15×9。每个 halo 都必须调用四次 Restorer。按通道统计整幅 MAE、接缝 MAE 和全图最大绝对差。接缝取输出坐标 x 或 y 在 [76,84) 的区域，交点只计一次。
+
+MMDeploy 1.3.1 CPU 本次测得 halo 为 0、4、8、12、20 时，接缝 MAE 分别为 16.7591、4.62718、1.5121、0.255208、0。测试要求 halo 8 优于无边距，并要求 halo 20 时逐字节一致，因为此时每块都能看到完整输入。最后一项只验证裁剪拼接。更大的边距会增加重复计算，这组数据不能确定生产环境最佳边距或自然图像重建质量。
